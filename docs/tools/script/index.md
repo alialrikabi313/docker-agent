@@ -45,6 +45,10 @@ toolsets:
         required: [env]
 ```
 
+The script receives each argument as an environment variable. Numbers keep all
+their digits. Arrays and objects are passed as JSON, so a script can read them
+with a tool such as `jq`.
+
 ## Properties
 
 | Property                          | Type   | Description                                                |

@@ -199,6 +199,60 @@ func TestNewScript_NumberArg(t *testing.T) {
 	assert.Equal(t, "hello\nhello\nhello\n", strings.ReplaceAll(result.Output, "\r\n", "\n"))
 }
 
+func TestScriptShellTool_ArgValues(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, value, want string
+	}{
+		{name: "small integer", value: `42`, want: "42"},
+		{name: "integer from one million", value: `1234567`, want: "1234567"},
+		{name: "negative integer", value: `-1001234567890`, want: "-1001234567890"},
+		{name: "integer above 2^53", value: `9007199254740993`, want: "9007199254740993"},
+		{name: "integer above 2^64", value: `18446744073709551617`, want: "18446744073709551617"},
+		{name: "decimal", value: `1766000000.25`, want: "1766000000.25"},
+		{name: "small decimal", value: `0.00001`, want: "0.00001"},
+		{name: "whole number with fraction", value: `3.0`, want: "3"},
+		{name: "whole number with exponent", value: `1e6`, want: "1000000"},
+		{name: "exponent above 2^53", value: `1e30`, want: "1e30"},
+		{name: "exponent above float64", value: `1e400`, want: "1e400"},
+		{name: "boolean", value: `true`, want: "true"},
+		{name: "string", value: `"a \"b\" \u0026 c"`, want: `a "b" & c`},
+		{name: "number in a string", value: `"007"`, want: "007"},
+		{name: "empty string", value: `""`, want: ""},
+		{name: "null is not set", value: `null`, want: "from env"},
+		{name: "array of strings", value: `["a b","c"]`, want: `["a b","c"]`},
+		{name: "array of integers", value: `[1234567,9007199254740993]`, want: `[1234567,9007199254740993]`},
+		{name: "object", value: `{"id":1234567,"q":"a<b&c"}`, want: `{"id":1234567,"q":"a<b&c"}`},
+	}
+
+	shellTools := map[string]latest.ScriptShellToolConfig{
+		"show": {
+			Cmd:  printEnvValueCmd("value"),
+			Args: map[string]any{"value": map[string]any{}},
+		},
+	}
+	tool, err := NewScript(shellTools, append(os.Environ(), "value=from env"))
+	require.NoError(t, err)
+
+	allTools, err := tool.Tools(t.Context())
+	require.NoError(t, err)
+	require.Len(t, allTools, 1)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			result, err := allTools[0].Handler(t.Context(), tools.ToolCall{
+				Function: tools.FunctionCall{Arguments: `{"value": ` + tt.value + `}`},
+			}, tools.NopRuntime{})
+			require.NoError(t, err)
+			require.False(t, result.IsError, "unexpected error: %s", result.Output)
+			assert.Equal(t, tt.want, result.Output)
+		})
+	}
+}
+
 func TestScriptShellTool_DropsUndeclaredArgs(t *testing.T) {
 	t.Parallel()
 	// The command lists the spawned process's full environment. With base
