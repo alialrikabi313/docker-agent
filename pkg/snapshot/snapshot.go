@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/docker/docker-agent/pkg/concurrent"
 	"github.com/docker/docker-agent/pkg/paths"
@@ -158,7 +159,7 @@ func (r *Repo) Patch(ctx context.Context, hash string) (Patch, error) {
 	if err := r.add(ctx); err != nil {
 		return Patch{Hash: hash}, err
 	}
-	result := r.git(ctx, append(quoteArgs(), r.args(append([]string{"diff", "--cached", "--no-ext-diff", "--name-only", hash, "--"}, r.scope()...)...)...), gitOpts{cwd: r.worktree})
+	result := r.git(ctx, append(quoteArgs(), r.args(append([]string{"diff", "--cached", "--no-ext-diff", "--no-renames", "--name-only", "-z", hash, "--"}, r.scope()...)...)...), gitOpts{cwd: r.worktree})
 	if result.err != nil {
 		return Patch{Hash: hash}, result.err
 	}
@@ -166,7 +167,7 @@ func (r *Repo) Patch(ctx context.Context, hash string) (Patch, error) {
 		slog.WarnContext(ctx, "failed to get snapshot diff", "hash", hash, "exit_code", result.code, "stderr", result.stderr)
 		return Patch{Hash: hash, Files: []string{}}, nil
 	}
-	files := lines(result.stdout)
+	files := splitNUL(result.stdout)
 	ignored := r.ignore(ctx, files)
 	out := make([]string, 0, len(files))
 	for _, file := range files {
@@ -295,7 +296,7 @@ func (r *Repo) Revert(ctx context.Context, patches []Patch) error {
 		for _, op := range run {
 			rels = append(rels, op.rel)
 		}
-		tree := r.git(ctx, append(coreArgs(), r.args(append([]string{"ls-tree", "--name-only", first.hash, "--"}, rels...)...)...), gitOpts{cwd: r.worktree})
+		tree := r.git(ctx, append(coreArgs(), r.args(append([]string{"ls-tree", "--name-only", "-z", first.hash, "--"}, rels...)...)...), gitOpts{cwd: r.worktree})
 		if tree.err != nil {
 			return tree.err
 		}
@@ -309,7 +310,7 @@ func (r *Repo) Revert(ctx context.Context, patches []Patch) error {
 			continue
 		}
 		have := map[string]bool{}
-		for _, item := range lines(tree.stdout) {
+		for _, item := range splitNUL(tree.stdout) {
 			have[item] = true
 		}
 		var checkoutRels []string
@@ -799,7 +800,8 @@ func anyClash(ops []revertOp, rel string) bool {
 
 func removeFile(file string) error {
 	err := os.Remove(file)
-	if err == nil || errors.Is(err, os.ErrNotExist) {
+	// ENOTDIR: restoring a file already replaced the directory that held this one.
+	if err == nil || errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return nil
 	}
 	return err
