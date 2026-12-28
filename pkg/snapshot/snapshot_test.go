@@ -40,6 +40,69 @@ func TestTrackPatchAndRevert(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(dir, "new.txt"))
 }
 
+func TestRevertRestoresRenamedFiles(t *testing.T) {
+	t.Parallel()
+
+	for name, renamed := range map[string]string{
+		"new name":                    "renamed.txt",
+		"other directory":             "sub/a.txt",
+		"directory with the old name": "a.txt/index.txt",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := bootstrapRepo(t)
+			repo := openRepo(t, dir)
+
+			before, err := repo.Track(t.Context())
+			require.NoError(t, err)
+
+			require.NoError(t, os.Remove(filepath.Join(dir, "a.txt")))
+			target := filepath.Join(dir, filepath.FromSlash(renamed))
+			require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o755))
+			require.NoError(t, os.WriteFile(target, []byte("A"), 0o644))
+
+			patch, err := repo.Patch(t.Context(), before)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []string{
+				filepath.ToSlash(filepath.Join(repo.Worktree(), "a.txt")),
+				filepath.ToSlash(target),
+			}, patch.Files)
+
+			require.NoError(t, repo.Revert(t.Context(), []Patch{patch}))
+			assertFile(t, filepath.Join(dir, "a.txt"), "A")
+			assert.NoFileExists(t, target)
+		})
+	}
+}
+
+// git quotes non-ASCII names in its output unless told otherwise. A quoted name
+// matches no path, so Revert would treat the file as new and delete it.
+func TestRevertRestoresNonASCIINames(t *testing.T) {
+	t.Parallel()
+	dir := bootstrapRepo(t)
+	names := []string{"ملف.txt", "文件.txt"}
+	for _, name := range names {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("original"), 0o644))
+	}
+	repo := openRepo(t, dir)
+
+	before, err := repo.Track(t.Context())
+	require.NoError(t, err)
+
+	for _, name := range names {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("modified"), 0o644))
+	}
+
+	patch, err := repo.Patch(t.Context(), before)
+	require.NoError(t, err)
+	require.Len(t, patch.Files, len(names))
+
+	require.NoError(t, repo.Revert(t.Context(), []Patch{patch}))
+	for _, name := range names {
+		assertFile(t, filepath.Join(dir, name), "original")
+	}
+}
+
 func TestGitignoreAndLargeFilesAreNotSnapshotted(t *testing.T) {
 	t.Parallel()
 	dir := bootstrapRepo(t)
