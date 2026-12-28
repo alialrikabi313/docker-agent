@@ -3,12 +3,15 @@ package shell
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -219,7 +222,7 @@ func (t *ScriptToolSet) Tools(context.Context) ([]tools.Tool, error) {
 }
 
 func (t *ScriptToolSet) execute(ctx context.Context, rt tools.Runtime, toolConfig *latest.ScriptShellToolConfig, toolCall tools.ToolCall) (*tools.ToolCallResult, error) {
-	var params map[string]any
+	var params map[string]json.RawMessage
 	if toolCall.Function.Arguments != "" {
 		if err := tools.UnmarshalToolArguments(ctx, toolCall, &params); err != nil {
 			return nil, fmt.Errorf("invalid arguments: %w", err)
@@ -267,7 +270,7 @@ func (t *ScriptToolSet) execute(ctx context.Context, rt tools.Runtime, toolConfi
 		envCopy = append(envCopy, key+"="+val)
 	}
 	for key, value := range params {
-		if value == nil {
+		if string(value) == "null" {
 			continue
 		}
 		// Only forward arguments declared in the tool's schema. The
@@ -277,7 +280,10 @@ func (t *ScriptToolSet) execute(ctx context.Context, rt tools.Runtime, toolConfi
 		if _, declared := toolConfig.Args[key]; !declared {
 			continue
 		}
-		valueStr := fmt.Sprintf("%v", value)
+		valueStr, err := formatScriptArg(value)
+		if err != nil {
+			return nil, fmt.Errorf("invalid argument %q: %w", key, err)
+		}
 		// Go's os/exec rejects NUL bytes with generic errors. We check here
 		// to provide a clearer error message.
 		if strings.ContainsRune(valueStr, 0) {
@@ -297,6 +303,37 @@ func (t *ScriptToolSet) execute(ctx context.Context, rt tools.Runtime, toolConfi
 	}
 
 	return tools.ResultSuccess(output.String()), nil
+}
+
+// formatScriptArg returns the text a script receives for a JSON argument:
+// strings are unquoted, numbers keep all their digits, and everything else
+// stays JSON.
+func formatScriptArg(raw json.RawMessage) (string, error) {
+	switch raw[0] {
+	case '"':
+		var s string
+		err := json.Unmarshal(raw, &s)
+		return s, err
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		return formatScriptNumber(string(raw)), nil
+	default:
+		return string(raw), nil
+	}
+}
+
+// formatScriptNumber returns n as the model wrote it, except that whole
+// numbers written like 3.0 or 1e6 become plain integers: shell arithmetic
+// rejects the other forms.
+func formatScriptNumber(n string) string {
+	if !strings.ContainsAny(n, ".eE") {
+		return n
+	}
+	// From 2^53 on, a float64 may no longer hold the exact value.
+	f, err := strconv.ParseFloat(n, 64)
+	if err != nil || f != math.Trunc(f) || math.Abs(f) >= 1<<53 {
+		return n
+	}
+	return strconv.FormatFloat(f, 'f', -1, 64)
 }
 
 // defaultPropertyTypes returns a copy of properties where any property
